@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f8a4c">
+<title>Can I Recycle This?</title>
+<style>
+  :root { --green:#1f8a4c; --red:#c0392b; --amber:#d68910; --bg:#f4f7f5; --card:#fff; --text:#1c2321; --muted:#6b7570; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:480px; margin:0 auto; padding:20px 16px calc(32px + env(safe-area-inset-bottom)); }
+  h1 { font-size:26px; margin:4px 0 2px; }
+  .sub { color:var(--muted); margin:0 0 18px; }
+  .card { background:var(--card); border-radius:18px; padding:18px; margin-bottom:14px; box-shadow:0 1px 3px rgba(0,0,0,.08); }
+  .step { font-size:13px; font-weight:700; color:var(--green); text-transform:uppercase; letter-spacing:.05em; margin-bottom:6px; }
+  button { width:100%; border:0; border-radius:14px; padding:16px; font-size:17px; font-weight:600; background:var(--green); color:#fff; cursor:pointer; }
+  button:disabled { background:#b9c4be; }
+  button.secondary { background:#e8efeb; color:var(--text); margin-top:10px; }
+  .viewfinder { position:relative; border-radius:14px; overflow:hidden; background:#000; aspect-ratio:3/4; margin-bottom:12px; display:none; }
+  .viewfinder video, .viewfinder img { width:100%; height:100%; object-fit:cover; display:block; }
+  .viewfinder .frame { position:absolute; inset:18%; border:3px solid rgba(255,255,255,.85); border-radius:16px; pointer-events:none; }
+  .muted { color:var(--muted); font-size:14px; margin:8px 0 0; }
+  .verdict { font-size:30px; font-weight:800; margin:2px 0 4px; }
+  .yes { color:var(--green); } .no { color:var(--red); } .maybe { color:var(--amber); }
+  .item { font-size:18px; font-weight:600; margin:0 0 8px; }
+  .tip { margin:8px 0; line-height:1.45; }
+  .local { background:#fff6e5; border-radius:12px; padding:10px 12px; margin-top:10px; font-size:15px; line-height:1.4; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+  .chip { width:auto; padding:9px 13px; font-size:14px; border-radius:999px; background:#e8efeb; color:var(--text); font-weight:500; }
+  a { color:var(--green); font-weight:600; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>♻️ Can I Recycle This?</h1>
+  <p class="sub">Point your camera at an item and find out if it's recyclable where you are.</p>
+
+  <section class="card" id="locCard">
+    <div class="step">Step 1 · Your location</div>
+    <p id="locText" class="muted" style="margin:0 0 12px">We need your location to check the rules in your area.</p>
+    <button id="locBtn">📍 Allow location</button>
+  </section>
+
+  <section class="card" id="scanCard">
+    <div class="step">Step 2 · Scan an item</div>
+    <div class="viewfinder" id="viewfinder">
+      <video id="video" playsinline muted autoplay></video>
+      <img id="photo" class="hidden" alt="">
+      <div class="frame"></div>
+    </div>
+    <button id="camBtn" disabled>📷 Open camera</button>
+    <button id="snapBtn" class="hidden">🔍 Scan it</button>
+    <label id="uploadWrap" class="hidden"><input id="upload" type="file" accept="image/*" capture="environment" class="hidden">
+      <span class="muted" style="display:block;text-align:center;margin-top:10px;text-decoration:underline">Camera not working? Take a photo instead</span></label>
+    <p id="scanText" class="muted">Allow location first.</p>
+  </section>
+
+  <section class="card hidden" id="resultCard">
+    <div class="verdict" id="verdict"></div>
+    <p class="item" id="itemName"></p>
+    <p class="tip" id="tip"></p>
+    <div class="local hidden" id="localNote"></div>
+    <p class="muted" id="localLink"></p>
+    <p class="muted" style="margin-top:14px">Not right? Pick what it is:</p>
+    <div class="chips" id="chips"></div>
+  </section>
+
+  <p class="muted" style="text-align:center">Rules vary by city — always check your local program when unsure.</p>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"></script>
+<script>
+const MATERIALS = {
+  plasticBottle: { name:"Plastic bottle", status:"yes", tip:"Recyclable almost everywhere. Empty it, give it a quick rinse, and put the cap back on.", deposit:true,
+    keys:["water bottle","pop bottle","soda bottle","water jug","pill bottle","plastic bottle","lotion","shampoo","sunscreen"] },
+  can: { name:"Aluminum / metal can", status:"yes", tip:"Cans are one of the most valuable recyclables. Empty and rinse. No need to crush.", deposit:true,
+    keys:["beer can","soda can","tin can","aluminum"] },
+  glass: { name:"Glass bottle or jar", status:"yes", tip:"Usually recyclable. Empty and rinse; lids off. Broken glass, mirrors and drinking glasses don't count.", deposit:true, glass:true,
+    keys:["beer bottle","wine bottle","whiskey jug","jar","red wine","beer glass"] },
+  cardboard: { name:"Cardboard box", status:"yes", tip:"Flatten it and keep it dry. Remove packing foam and excess tape.",
+    keys:["carton","crate","box","packet","cardboard"] },
+  paper: { name:"Paper", status:"yes", tip:"Clean, dry paper is recyclable: mail, printer paper, newspaper, magazines.",
+    keys:["envelope","notebook","comic book","book jacket","menu","newspaper","binder","paper"] },
+  liquidCarton: { name:"Milk / juice carton", status:"maybe", tip:"Many — but not all — programs take cartons. Empty and rinse first.",
+    keys:["milk carton","juice"] },
+  plasticBag: { name:"Plastic bag or wrap", status:"no", tip:"Don't put these in your curbside bin — they jam the machines. Many grocery stores have a bag drop-off bin.",
+    keys:["plastic bag","shopping bag","bag","wrapper"] },
+  coffeeCup: { name:"Coffee cup / mug", status:"no", tip:"Disposable coffee cups have a plastic lining and usually aren't recyclable. The plastic lid sometimes is. Ceramic mugs aren't recyclable — donate them.",
+    keys:["coffee mug","cup","espresso","coffeepot"] },
+  tissue: { name:"Paper towel / tissue", status:"no", tip:"Used paper towels, napkins and tissues aren't recyclable — compost or trash them.",
+    keys:["paper towel","toilet tissue","napkin"] },
+  styrofoam: { name:"Styrofoam", status:"no", tip:"Foam cups, plates and packaging aren't accepted in most curbside programs.",
+    keys:["styrofoam","foam"] },
+  electronics: { name:"Electronics", status:"no", tip:"Never put electronics in the bin. Take them to an e-waste drop-off or a store like Best Buy that takes them back.",
+    keys:["cellular telephone","cell phone","laptop","notebook computer","ipod","remote control","mouse","computer keyboard","monitor","television","screen","hand-held computer","modem","printer","joystick","digital watch","hard disc","loudspeaker","headphone"] },
+  battery: { name:"Battery", status:"no", tip:"Batteries can start fires in recycling trucks. Take them to a battery drop-off (many hardware stores have one).",
+    keys:["battery"] },
+  food: { name:"Food scraps", status:"no", tip:"Food isn't recyclable — compost it if you can, otherwise trash.",
+    keys:["banana","orange","lemon","apple","granny smith","pizza","bagel","pretzel","broccoli","cucumber","strawberry","pineapple","hotdog","cheeseburger","burrito","mushroom","corn","bell pepper","fig","pomegranate"] },
+  pizzaBox: { name:"Pizza box", status:"maybe", tip:"Clean parts are recyclable. Tear off greasy or cheesy parts and trash or compost them.",
+    keys:["pizza box"] },
+};
+
+const DEPOSIT_STATES = ["US-CA","US-CT","US-HI","US-IA","US-ME","US-MA","US-MI","US-NY","US-OR","US-VT"];
+const DEPOSIT_COUNTRIES = ["DE","NL","DK","NO","SE","FI","IE","AU","NZ","CA"];
+
+let place = null, model = null, stream = null, currentKey = null;
+const $ = id => document.getElementById(id);
+
+const modelReady = mobilenet.load({ version:2, alpha:1.0 }).then(m => model = m);
+
+$("locBtn").onclick = () => {
+  if (!navigator.geolocation) { $("locText").textContent = "Your browser doesn't support location."; return; }
+  $("locBtn").disabled = true;
+  $("locText").textContent = "Finding you…";
+  navigator.geolocation.getCurrentPosition(async pos => {
+    const { latitude, longitude } = pos.coords;
+    try {
+      const r = await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${latitude}&longitude=${longitude}&localityLanguage=en`);
+      const d = await r.json();
+      place = { city: d.city || d.locality || "", region: d.principalSubdivision || "", regionCode: d.principalSubdivisionCode || "",
+                country: d.countryName || "", countryCode: d.countryCode || "", postcode: d.postcode || "" };
+    } catch { place = { city:"", region:"", regionCode:"", country:"", countryCode:"", postcode:"" }; }
+    const label = [place.city, place.region].filter(Boolean).join(", ") || place.country || "your area";
+    place.label = label;
+    $("locText").textContent = `📍 ${label}`;
+    $("locBtn").classList.add("hidden");
+    $("camBtn").disabled = false;
+    $("uploadWrap").classList.remove("hidden");
+    $("scanText").textContent = "Ready. Open the camera and point it at one item.";
+  }, err => {
+    $("locBtn").disabled = false;
+    $("locText").textContent = err.code === 1
+      ? "Location was blocked. Turn on Location Services for your browser in Settings, then reload and try again."
+      : "Couldn't get your location. Try again.";
+  }, { enableHighAccuracy:false, timeout:15000 });
+};
+
+$("camBtn").onclick = async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:{ ideal:"environment" } }, audio:false });
+    $("video").srcObject = stream;
+    $("video").classList.remove("hidden");
+    $("photo").classList.add("hidden");
+    $("viewfinder").style.display = "block";
+    $("camBtn").classList.add("hidden");
+    $("snapBtn").classList.remove("hidden");
+    $("scanText").textContent = "Fill the box with the item, then tap Scan.";
+  } catch {
+    $("scanText").textContent = "Camera blocked. Allow camera access, or use \"Take a photo instead\" below.";
+  }
+};
+
+$("snapBtn").onclick = async () => {
+  $("snapBtn").disabled = true;
+  $("scanText").textContent = model ? "Scanning…" : "Loading scanner (first time only)…";
+  await modelReady;
+  $("scanText").textContent = "Scanning…";
+  const preds = await model.classify($("video"), 5);
+  $("snapBtn").disabled = false;
+  handle(preds);
+};
+
+$("upload").onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  const img = $("photo");
+  img.src = URL.createObjectURL(file);
+  img.classList.remove("hidden");
+  $("video").classList.add("hidden");
+  $("viewfinder").style.display = "block";
+  await img.decode();
+  $("scanText").textContent = model ? "Scanning…" : "Loading scanner (first time only)…";
+  await modelReady;
+  handle(await model.classify(img, 5));
+};
+
+function match(preds) {
+  for (const p of preds) {
+    const label = p.className.toLowerCase();
+    let best = null, bestLen = 0;
+    for (const [key, m] of Object.entries(MATERIALS))
+      for (const k of m.keys)
+        if (label.includes(k) && k.length > bestLen) { best = key; bestLen = k.length; }
+    if (best) return best;
+  }
+  return null;
+}
+
+function handle(preds) {
+  const key = match(preds);
+  $("scanText").textContent = "Scan again any time.";
+  if (key) show(key);
+  else showUnknown(preds[0] ? preds[0].className.split(",")[0] : "");
+}
+
+function localInfo(key) {
+  const m = MATERIALS[key];
+  const notes = [];
+  if (m.deposit && (DEPOSIT_STATES.includes(place.regionCode) || DEPOSIT_COUNTRIES.includes(place.countryCode)))
+    notes.push(`💰 ${place.region || place.country} has a bottle deposit — drinks containers can be returned for cash.`);
+  if (m.glass) notes.push("Some cities don't collect glass curbside and use drop-off bins instead.");
+  return notes;
+}
+
+function localLinkHtml(name) {
+  if (place.countryCode === "US" && place.postcode)
+    return `<a target="_blank" rel="noopener" href="https://search.earth911.com/?what=${encodeURIComponent(name)}&where=${encodeURIComponent(place.postcode)}">See drop-off spots near ${place.postcode} →</a>`;
+  const q = `${name} recycling ${place.label}`;
+  return `<a target="_blank" rel="noopener" href="https://www.google.com/search?q=${encodeURIComponent(q)}">Check ${place.label}'s rules →</a>`;
+}
+
+function show(key) {
+  currentKey = key;
+  const m = MATERIALS[key];
+  const v = $("verdict");
+  v.className = "verdict " + m.status;
+  v.textContent = { yes:"✅ Recyclable", no:"🚫 Not recyclable", maybe:"⚠️ Maybe" }[m.status];
+  $("itemName").textContent = `${m.name} · ${place.label}`;
+  $("tip").textContent = m.tip;
+  const notes = localInfo(key);
+  $("localNote").innerHTML = notes.map(n => `<div>${n}</div>`).join("");
+  $("localNote").classList.toggle("hidden", !notes.length);
+  $("localLink").innerHTML = localLinkHtml(m.name);
+  renderChips();
+  $("resultCard").classList.remove("hidden");
+  $("resultCard").scrollIntoView({ behavior:"smooth" });
+}
+
+function showUnknown(guess) {
+  currentKey = null;
+  $("verdict").className = "verdict maybe";
+  $("verdict").textContent = "🤔 Not sure";
+  $("itemName").textContent = guess ? `Looks like: ${guess}` : "Couldn't tell what that is";
+  $("tip").textContent = "Try again with the item filling the box and good lighting, or pick it below.";
+  $("localNote").classList.add("hidden");
+  $("localLink").innerHTML = "";
+  renderChips();
+  $("resultCard").classList.remove("hidden");
+  $("resultCard").scrollIntoView({ behavior:"smooth" });
+}
+
+function renderChips() {
+  $("chips").innerHTML = "";
+  for (const [key, m] of Object.entries(MATERIALS)) {
+    if (key === currentKey) continue;
+    const b = document.createElement("button");
+    b.className = "chip";
+    b.textContent = m.name;
+    b.onclick = () => show(key);
+    $("chips").appendChild(b);
+  }
+}
+</script>
+</body>
+</html>
